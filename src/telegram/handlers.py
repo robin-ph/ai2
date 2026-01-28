@@ -121,9 +121,9 @@ async def cmd_new(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         context.user_data["pending_requirement"] = requirement
         
         await update.message.reply_text(
-            "💾 **请选择代码保存位置**\n\n"
+            "💾 *请选择代码保存位置*\n\n"
             "你可以用自然语言说出来即可\n"
-            "(例如: '放在桌面上', '默认路径', '~/dev/my_project')",
+            "(例如: `放在桌面上`, `默认路径`, `~/dev/my_project`)",
             parse_mode="Markdown"
         )
 
@@ -468,10 +468,18 @@ Output JSON: {"intent": "...", "arg": "..."}
             
             # Routing
             if intent == "CREATE":
+                if not arg:
+                     await update.message.reply_text("请告诉我你想开发什么？")
+                     return
+
                 await update.message.reply_text(f"🚀 识别到新项目需求: {arg}")
-                # Inject args into context for cmd_new
-                context.args = arg.split()
-                await cmd_new(update, context)
+                try:
+                    # Inject args into context for cmd_new
+                    context.args = arg.split()
+                    await cmd_new(update, context)
+                except Exception as e:
+                    logger.error(f"cmd_new failed: {e}", exc_info=True)
+                    await update.message.reply_text(f"❌ 启动失败: {str(e)}")
                 return
                 
             elif intent == "SWITCH":

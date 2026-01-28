@@ -516,6 +516,33 @@ class SessionManager:
             session["state"]["last_standup_time"] = datetime.now().isoformat()
             await self._resume_development(chat_id)
 
+        elif response.startswith("modify:"):
+            # Handle modification request
+            modification = response.split("modify:", 1)[1]
+            logger.info(f"User requested modification: {modification}")
+            
+            # Send modification to Supervisor to update plan
+            from ..agents.supervisor import SupervisorAgent
+            supervisor = SupervisorAgent(self.settings)
+            
+            # Update requirements by appending modification
+            current_reqs = session["state"].get("requirements", "")
+            new_reqs = f"{current_reqs}\n\n[Modification Request]: {modification}"
+            session["state"]["requirements"] = new_reqs
+            
+            # Re-run planning
+            # Reset status to planning
+            session["state"]["status"] = SessionStatus.PLANNING.value
+            session["state"]["current_milestone_index"] = 0
+            session["state"]["milestones"] = [] # Clear old milestones
+            
+            # Trigger plan update
+            new_plan = await supervisor.plan_milestones(session["state"])
+            session["state"] = {**session["state"], **new_plan}
+            
+            # Notify user with new plan
+            await self._notify_user(chat_id, "approve_plan", session["state"])
+
         elif response == "next_milestone":
             # Move to next milestone
             current_idx = session["state"].get("current_milestone_index", 0)

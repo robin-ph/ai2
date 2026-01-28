@@ -43,12 +43,21 @@ class SupervisorAgent:
 请输出 JSON 格式的里程碑计划。每个里程碑应该是一个可独立测试的功能单元。
 """
 
-        response = self.client.messages.create(
-            model=self.settings.model_name,
-            max_tokens=4096,
-            system=self._format_prompt(),
-            messages=[{"role": "user", "content": user_message}],
-        )
+        logger.info(f"Preparing to call LLM for planning. Model: {self.settings.model_name}")
+        try:
+            response = self.client.messages.create(
+                model=self.settings.model_name,
+                max_tokens=4096,
+                system=self._format_prompt(),
+                messages=[{"role": "user", "content": user_message}],
+            )
+            logger.info("LLM response received successfully")
+        except Exception as e:
+            logger.error(f"LLM Call Failed: {e}", exc_info=True)
+            return {
+                "error_message": f"LLM Call Failed: {str(e)}",
+                "status": SessionStatus.FAILED.value
+            }
 
         content = response.content[0].text
 
