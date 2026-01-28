@@ -1,0 +1,17 @@
+version: '3.8'
+
+services:
+  ai2-bot:
+    build: .
+    container_name: ai2-bot
+    restart: unless-stopped
+    volumes:
+      # Persist data (db)
+      - ./data:/app/data
+      # Persist projects code
+      - ./projects:/app/projects
+    env_file:
+      - .env
+    environment:
+      - DATABASE_PATH=/app/data/ai2.db
+      - PROJECTS_DIR=/app/projects
