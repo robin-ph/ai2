@@ -363,18 +363,23 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
 
     logger.info(f"Received message from {update.effective_user.id}: {update.message.text}")
-    
+
+    # Get session manager early for all handlers that need it
+    session_manager = context.bot_data.get("session_manager")
+
     # Check for interactive states
     if context.user_data.get("awaiting_modification"):
         # Handle plan modification
         context.user_data["awaiting_modification"] = False
         await update.message.reply_text("🔄 正在更新计划...")
-        
+
         if session_manager:
             await session_manager.handle_user_response(
                 chat_id=update.effective_chat.id,
                 response=f"modify:{update.message.text}",
             )
+        else:
+            await update.message.reply_text("❌ 会话管理器未初始化，请重新开始项目")
         return
 
     if context.user_data.get("awaiting_project_path"):
