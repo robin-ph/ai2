@@ -111,9 +111,13 @@ async def test_telegram_messages():
     """Test 4: Telegram messages with special characters"""
     print("\n[Test 4] Telegram Message Sending")
     import httpx
-    
-    BOT_TOKEN = "8311065303:AAHwPzEuiVYdQoZAuRy2BkyOPaOervgnu-E"
-    CHAT_ID = 6176590673
+
+    BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+    CHAT_ID = int(os.environ.get("TEST_CHAT_ID", "0"))
+
+    if not BOT_TOKEN or not CHAT_ID:
+        print("  ⏭️ Skipped: TELEGRAM_BOT_TOKEN or TEST_CHAT_ID not set")
+        return
     
     test_messages = [
         ("Plain text", "Test message 1"),
