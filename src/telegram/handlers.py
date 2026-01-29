@@ -18,6 +18,10 @@ logger = logging.getLogger(__name__)
 
 def setup_handlers(app: Application, session_manager, settings: Settings) -> None:
     """Setup all bot handlers"""
+    
+    # Initialize ClaudeBrain
+    from ..core.brain import ClaudeBrain
+    brain = ClaudeBrain(settings)
 
     # Command handlers
     app.add_handler(CommandHandler("start", cmd_start))
@@ -40,9 +44,10 @@ def setup_handlers(app: Application, session_manager, settings: Settings) -> Non
     # Add free chat handler (TEXT & ~COMMAND)
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
 
-    # Store session_manager and settings in app context
+    # Store session_manager, settings, and brain in app context
     app.bot_data["session_manager"] = session_manager
     app.bot_data["settings"] = settings
+    app.bot_data["brain"] = brain
 
 
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -354,7 +359,12 @@ def create_standup_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(keyboard)
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Handle text messages (free chat)"""
+    """
+    Handle text messages using ClaudeBrain.
+    
+    This is the new "Smart Claude Brain" architecture where all messages
+    go directly to Claude, who decides what actions to take.
+    """
     if not update.message or not update.message.text:
         return
 
@@ -362,189 +372,107 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if update.message.text.startswith("/"):
         return
 
-    logger.info(f"Received message from {update.effective_user.id}: {update.message.text}")
+    user_message = update.message.text
+    chat_id = update.effective_chat.id
+    
+    logger.info(f"Received message from {update.effective_user.id}: {user_message[:50]}...")
 
-    # Get session manager early for all handlers that need it
+    # Get brain and session manager
+    brain = context.bot_data.get("brain")
     session_manager = context.bot_data.get("session_manager")
-
-    # Check for interactive states
-    if context.user_data.get("awaiting_modification"):
-        # Handle plan modification
-        context.user_data["awaiting_modification"] = False
-        await update.message.reply_text("🔄 正在更新计划...")
-
-        if session_manager:
-            await session_manager.handle_user_response(
-                chat_id=update.effective_chat.id,
-                response=f"modify:{update.message.text}",
-            )
-        else:
-            await update.message.reply_text("❌ 会话管理器未初始化，请重新开始项目")
+    
+    if not brain:
+        await update.message.reply_text("❌ AI Brain not initialized. Please restart the bot.")
         return
 
-    if context.user_data.get("awaiting_project_path"):
-        # Handle project path input
-        context.user_data["awaiting_project_path"] = False
-        requirement = context.user_data.get("pending_requirement")
-        path_input = update.message.text.strip()
-        
-        project_dir = None
-        
-        # Check for "default" keywords
-        default_keywords = ['d', 'default', '默认', '随便', '都可以', 'auto']
-        is_default = any(k in path_input.lower() for k in default_keywords)
-        
-        if not is_default:
-            project_dir = path_input
-            import os
-            # Handle common natural language shortcuts
-            if "桌面" in project_dir or "desktop" in project_dir.lower():
-                project_dir = "~/Desktop/" + requirement[:10].replace(" ", "_")
-            elif "文档" in project_dir or "documents" in project_dir.lower():
-                project_dir = "~/Documents/" + requirement[:10].replace(" ", "_")
-            
-            if project_dir.startswith("~"):
-                project_dir = os.path.expanduser(project_dir)
-                
-        await start_project_session(update, context, requirement, project_dir)
-        return
-
-    # L2: Intent Recognition
+    # Show typing status
+    await context.bot.send_chat_action(chat_id=chat_id, action="typing")
+    
+    # Get active project state if any
+    active_project = None
+    if session_manager:
+        session = session_manager._sessions.get(chat_id)
+        if session:
+            active_project = session.get("state", {})
+    
+    # Process message through ClaudeBrain
     try:
-        from ..core.llm import LLMClient
-        import json
-        
-        settings = context.bot_data.get("settings")
-        session_manager = context.bot_data.get("session_manager")
-        llm = LLMClient(settings)
-        
-        # Show typing status
-        await context.bot.send_chat_action(chat_id=update.effective_chat.id, action="typing")
-        
-        # Determine if we are in an active session
-        session = session_manager._sessions.get(update.effective_chat.id) if session_manager else None
-        active_project = session["state"]["project_name"] if session else None
-        
-        system_prompt = """
-You are the brain of an AI developer bot. precise intent classification.
-Classify the user's message into one of these intents:
-
-1. CREATE: User wants to start a NEW project (e.g. "write a game", "new project").
-   Arg: The requirement.
-2. SWITCH: User wants to switch to an OLD project (e.g. "open the calculator", "switch to snake").
-   Arg: The project name/keyword.
-3. LIST: User asks what projects exist or context history (e.g. "what have I done?", "show projects").
-   Arg: None.
-4. STOP: User wants to stop/abort (e.g. "stop", "cancel", "halt").
-   Arg: None.
-5. OPEN: User wants to open a folder/file locally.
-   Arg: The path (if any).
-6. SUMMARY: User asks for status/recap.
-   Arg: None.
-7. CHAT: General question, coding advice, or current project discussion.
-   Arg: The reply message.
-
-Output JSON: {"intent": "...", "arg": "..."}
-"""
-        
-        prompt = f"User: {update.message.text}\nActive Project: {active_project}"
-        
-        response = llm.create_message(
-            system=system_prompt,
-            messages=[{"role": "user", "content": prompt}],
-            max_tokens=200
+        response = await brain.process_message(
+            chat_id=chat_id,
+            user_message=user_message,
+            active_project=active_project
         )
         
-        # Parse JSON
-        try:
-            # Extract JSON from code block if present
-            if "```json" in response:
-                json_str = response.split("```json")[1].split("```")[0]
-            elif "```" in response:
-                json_str = response.split("```")[1].split("```")[0]
-            else:
-                json_str = response
-            
-            intent_data = json.loads(json_str.strip())
-            intent = intent_data.get("intent", "CHAT")
-            arg = intent_data.get("arg")
-            
-            logger.info(f"L2 Detected Intent: {intent} Arg: {arg}")
-            
-            # Routing
-            if intent == "CREATE":
-                if not arg:
-                     await update.message.reply_text("请告诉我你想开发什么？")
-                     return
-
-                await update.message.reply_text(f"🚀 识别到新项目需求: {arg}")
-                try:
-                    # Inject args into context for cmd_new
-                    context.args = arg.split()
-                    await cmd_new(update, context)
-                except Exception as e:
-                    logger.error(f"cmd_new failed: {e}", exc_info=True)
-                    await update.message.reply_text(f"❌ 启动失败: {str(e)}")
-                return
-                
-            elif intent == "SWITCH":
-                # Fuzzy search for project
-                # Only if arg is present; else ask user
-                if not arg:
-                    await cmd_list(update, context)
-                else:
-                    await update.message.reply_text(f"🔍 正在查找项目: {arg}...")
-                    # We need to find the folder name matching this keyword
-                    # This requires scanning the projects. Let's redirect to search logic.
-                    # For now, let's just trigger list to help them find it.
-                    # Or better: implement find logic here.
-                    await perform_smart_switch(update, context, arg)
-                return
-                
-            elif intent == "LIST":
-                await cmd_list(update, context)
-                return
-                
-            elif intent == "STOP":
-                await cmd_stop(update, context)
-                return
-                
-            elif intent == "OPEN":
-                context.args = [arg] if arg else []
-                await cmd_open(update, context)
-                return
-                
-            elif intent == "SUMMARY":
-                await cmd_summary(update, context)
-                return
-                
-            # Default to CHAT
-            # If CHAT, we just reply with the arg (which contains the answer)
-            # wait, if intent is chat, the ARG is the answer?
-            # Or should we let the LLM generate the answer in a separate call?
-            # To save cost/latency, the classification LLM might be too simple to answer complex coding questions.
-            # But here we used the same LLMClient.
-            # Adaptation: If CHAT, we treat 'arg' as the response if it's meaningful, OR we fall back to a "Chat Agent".
-            # For simplicity now, let's use a standard chat response.
-            
-            if arg and len(arg) > 5:
-                await update.message.reply_text(arg)
-            else:
-                # Fallback to standard chat response generator
-                chat_response = llm.create_message(
-                    system="你是 AI² 助手。简短、友好地回答用户问题。如果用户想开发软件，引导他们使用 /new 命令。",
-                    messages=[{"role": "user", "content": update.message.text}],
-                    max_tokens=1000
-                )
-                await update.message.reply_text(chat_response)
-
-        except json.JSONDecodeError:
-             # Fallback if JSON fails
-            await update.message.reply_text(response)
+        # Send text response to user
+        if response.text:
+            # Split long messages for Telegram's 4096 char limit
+            text = response.text
+            while text:
+                chunk = text[:4000]
+                text = text[4000:]
+                await update.message.reply_text(chunk)
+        
+        # Execute action if present
+        if response.action:
+            await _execute_brain_action(
+                update, context, 
+                response.action, 
+                response.action_args or {}
+            )
             
     except Exception as e:
-        logger.error(f"Chat error: {e}")
-        await update.message.reply_text("抱歉，我暂时无法回复消息。")
+        logger.error(f"Brain processing error: {e}", exc_info=True)
+        await update.message.reply_text(f"抱歉，我遇到了一点问题: {str(e)[:200]}")
+
+
+async def _execute_brain_action(
+    update: Update, 
+    context: ContextTypes.DEFAULT_TYPE,
+    action: str,
+    args: dict
+) -> None:
+    """Execute an action decided by ClaudeBrain"""
+    session_manager = context.bot_data.get("session_manager")
+    chat_id = update.effective_chat.id
+    
+    logger.info(f"Executing brain action: {action} with args: {args}")
+    
+    if action == "START_PROJECT":
+        requirement = args.get("requirement", "")
+        if not requirement:
+            await update.message.reply_text("❓ 我没完全明白你想做什么，能再说详细一点吗？")
+            return
+        
+        # Start project with default path (no interactive asking)
+        await start_project_session(update, context, requirement, project_dir=None)
+        
+    elif action == "MODIFY_PROJECT":
+        change = args.get("change", "")
+        if not session_manager:
+            await update.message.reply_text("❌ 没有活动项目可以修改。要不要先开始一个新项目？")
+            return
+        
+        session = session_manager._sessions.get(chat_id)
+        if not session:
+            await update.message.reply_text("❌ 没有活动项目。说点你想开发的东西吧！")
+            return
+        
+        # Send modification to session manager
+        await update.message.reply_text("🔄 好的，我来调整一下...")
+        await session_manager.handle_user_response(
+            chat_id=chat_id,
+            response=f"modify:{change}"
+        )
+        
+    elif action == "STOP_PROJECT":
+        if session_manager:
+            await session_manager.stop_session(chat_id)
+            await update.message.reply_text("🛑 项目已停止。有什么别的我可以帮你的吗？")
+        else:
+            await update.message.reply_text("没有正在运行的项目。")
+    
+    else:
+        logger.warning(f"Unknown action: {action}")
 
 
 async def start_project_session(update, context, requirement, project_dir=None):
